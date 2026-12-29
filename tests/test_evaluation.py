@@ -1,6 +1,7 @@
 """Tests for evaluation metrics (EVALUATION.md section 3.2)."""
 
 import os
+import statistics
 import sys
 
 import pandas as pd
@@ -22,6 +23,89 @@ from src.evaluation import (
     spearman_correlation,
     within_n_accuracy,
 )
+
+
+def constant_baseline(values: list[int], constant: int = 5) -> list[int]:
+    """Always-predict-baseline: returns `constant` for every input."""
+    return [constant] * len(values)
+
+
+def leave_one_out_median(values: list[int]) -> list[float]:
+    """For each position, predict the median of all *other* values."""
+    predictions = []
+    for i in range(len(values)):
+        others = values[:i] + values[i + 1 :]
+        if not others:
+            predictions.append(float(values[i]))
+        else:
+            predictions.append(statistics.median(others))
+    return predictions
+
+
+def baseline_mae(predictions: list[float], targets: list[int]) -> float:
+    """MAE of baseline predictions against targets."""
+    if not predictions or not targets or len(predictions) != len(targets):
+        return 0.0
+    return sum(abs(p - t) for p, t in zip(predictions, targets)) / len(predictions)
+
+
+_LABELS_CSV_TARGETS = [3, 2, 9, 3, 4, 5, 6, 4, 5, 6, 4]  # human_score from notebooks/labels.csv
+_MODEL_SCORES = [7, 6, 6, 6, 6, 6, 7, 4, 6, 6, 4]  # llm_score_at_review from notebooks/labels.csv
+
+
+class TestConstantBaseline:
+    """The always-predict-5 baseline (from read_evidence.py exploration)."""
+
+    def test_constant_baseline_predicts_five(self):
+        assert constant_baseline([1, 2, 3]) == [5, 5, 5]
+
+    def test_constant_baseline_mae_matches_read_evidence(self):
+        """11 labels, constant 5 → sum of abs errors 16, MAE 1.4545."""
+        preds = constant_baseline(_LABELS_CSV_TARGETS)
+        mae = baseline_mae(preds, _LABELS_CSV_TARGETS)
+        assert mae == pytest.approx(1.4545, abs=0.001)
+
+    def test_constant_baseline_cannot_rank(self):
+        """Constant output has zero variance → Spearman undefined."""
+        df = _paired([("TCS", "Q1", 2024, 5, 3), ("TCS", "Q2", 2024, 5, 7)])
+        assert spearman_correlation(df) is None
+
+
+class TestLeaveOneOutMedian:
+    """Leave-one-out median baseline (from read_evidence.py exploration)."""
+
+    def test_leave_one_out_median_for_each_position(self):
+        """Median of all other values, excluding the current position."""
+        values = [3, 5, 2, 9]
+        # pos 0: median([5,2,9]) = 5; pos 1: median([3,2,9]) = 3;
+        # pos 2: median([3,5,9]) = 5; pos 3: median([3,5,2]) = 3
+        assert leave_one_out_median(values) == [5.0, 3.0, 5.0, 3.0]
+
+    def test_leave_one_out_median_single_value(self):
+        """Single value: no others, fall back to the value itself."""
+        assert leave_one_out_median([7]) == [7.0]
+
+    def test_leave_one_out_median_mae_matches_read_evidence(self):
+        """11 labels, leave-one-out median → sum of abs errors 18, MAE 1.6364."""
+        preds = leave_one_out_median(_LABELS_CSV_TARGETS)
+        mae = baseline_mae(preds, _LABELS_CSV_TARGETS)
+        assert mae == pytest.approx(1.6364, abs=0.001)
+
+    def test_constant_baseline_beats_leave_one_out_median(self):
+        """Constant 5 (MAE 1.45) beats leave-one-out median (MAE 1.64) on labels.csv.
+
+        This is the key read_evidence.py finding: the simplest baseline wins.
+        """
+        constant_mae = baseline_mae(constant_baseline(_LABELS_CSV_TARGETS), _LABELS_CSV_TARGETS)
+        loo_mae = baseline_mae(leave_one_out_median(_LABELS_CSV_TARGETS), _LABELS_CSV_TARGETS)
+        assert constant_mae < loo_mae  # 1.45 < 1.64
+
+    def test_recorded_model_mae_matches_read_evidence(self):
+        """Original model → sum of abs errors 19, MAE 1.7273."""
+        mae = baseline_mae([float(p) for p in _MODEL_SCORES], _LABELS_CSV_TARGETS)
+        assert mae == pytest.approx(1.7273, abs=0.001)
+
+
 
 
 def _paired(rows):
